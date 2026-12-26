@@ -1,0 +1,147 @@
+name: WSB Mescid TV APK Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Depoyu indir
+        uses: actions/checkout@v4
+
+      - name: Java 17 kur
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Gradle kur
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.4'
+
+      - name: ZIP dosyasını bul ve aç
+        shell: bash
+        run: |
+          set -e
+
+          mapfile -t ZIPS < <(
+            find "$GITHUB_WORKSPACE" -maxdepth 2 -type f \
+              -iname "*.zip" \
+              -not -path "*/.git/*"
+          )
+
+          if [ "${#ZIPS[@]}" -ne 1 ]; then
+            echo "::error::Depoda tam olarak bir ZIP dosyası bulunmalı."
+            exit 1
+          fi
+
+          mkdir -p "$RUNNER_TEMP/source"
+
+          unzip -oq "${ZIPS[0]}" -d "$RUNNER_TEMP/source"
+
+          echo "ZIP içeriği:"
+          find "$RUNNER_TEMP/source" -maxdepth 4 -type f | head -100
+
+      - name: Android projesini ve keystore dosyasını bul
+        shell: bash
+        run: |
+          set -e
+
+          PROJECT_DIR=$(find "$RUNNER_TEMP/source" \
+            -type f -name settings.gradle.kts \
+            -print -quit | sed 's#/settings.gradle.kts$##')
+
+          if [ -z "$PROJECT_DIR" ]; then
+            PROJECT_DIR=$(find "$RUNNER_TEMP/source" \
+              -type f -name settings.gradle \
+              -print -quit | sed 's#/settings.gradle$##')
+          fi
+
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "::error::Android proje klasörü bulunamadı."
+            exit 1
+          fi
+
+          KEYSTORE=$(find "$RUNNER_TEMP/source" -type f \
+            \( -iname "*.keystore" -o -iname "*.jks" \) \
+            -print -quit)
+
+          if [ -z "$KEYSTORE" ]; then
+            echo "::error::ZIP içinde keystore bulunamadı."
+            exit 1
+          fi
+
+          echo "ANDROID_PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_KEYSTORE_FILE=$KEYSTORE" >> "$GITHUB_ENV"
+
+          echo "Proje: $PROJECT_DIR"
+          echo "Keystore bulundu."
+
+      - name: APK derle ve imzala
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -e
+
+          if [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || \
+             [ -z "$ANDROID_KEY_ALIAS" ] || \
+             [ -z "$ANDROID_KEY_PASSWORD" ]; then
+            echo "::error::GitHub Secrets bilgileri eksik."
+            exit 1
+          fi
+
+          cd "$ANDROID_PROJECT_DIR"
+
+          gradle --no-daemon assembleRelease \
+            -PappVersionCode=${{ github.run_number }}
+
+      - name: APK bul ve doğrula
+        shell: bash
+        run: |
+          set -e
+
+          echo "APK dosyaları:"
+          find "$ANDROID_PROJECT_DIR" -type f -name "*.apk" -print
+
+          APK=$(find "$ANDROID_PROJECT_DIR/app/build/outputs/apk" \
+            -type f -name "*.apk" \
+            ! -name "*-unsigned.apk" \
+            ! -name "*-androidTest*" \
+            -print -quit)
+
+          if [ -z "$APK" ]; then
+            echo "::error::APK oluşturulamadı veya imzalanmadı."
+            exit 1
+          fi
+
+          BUILD_TOOLS=$(find "$ANDROID_HOME/build-tools" \
+            -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+
+          "$BUILD_TOOLS/apksigner" verify --verbose "$APK"
+          "$BUILD_TOOLS/apksigner" verify --print-certs "$APK"
+
+          mkdir -p "$GITHUB_WORKSPACE/output"
+          cp "$APK" "$GITHUB_WORKSPACE/output/mescid-tv.apk"
+
+          ls -lh "$GITHUB_WORKSPACE/output/mescid-tv.apk"
+
+      - name: APK indir
+        uses: actions/upload-artifact@v4
+        with:
+          name: WSB-Mescid-TV-APK
+          path: output/mescid-tv.apk
+          if-no-files-found: error
+          retention-days: 30
