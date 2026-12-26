@@ -1,4 +1,4 @@
-name: WSB Mescid TV APK Build
+name: WSB Mescid TV - APK Build
 
 on:
   workflow_dispatch:
@@ -34,58 +34,75 @@ jobs:
         run: |
           set -e
 
-          mapfile -t ZIPS < <(
-            find "$GITHUB_WORKSPACE" -maxdepth 2 -type f \
-              -iname "*.zip" \
-              -not -path "*/.git/*"
-          )
+          echo "ZIP dosyaları:"
+          find "$GITHUB_WORKSPACE" -type f -iname "*.zip" \
+            -not -path "*/.git/*" -print
 
-          if [ "${#ZIPS[@]}" -ne 1 ]; then
-            echo "::error::Depoda tam olarak bir ZIP dosyası bulunmalı."
+          ZIP=$(find "$GITHUB_WORKSPACE" -type f \
+            -iname "wsb-hamburg-mescid-tv*.zip" \
+            -not -path "*/.git/*" -print -quit)
+
+          if [ -z "$ZIP" ]; then
+            ZIP=$(find "$GITHUB_WORKSPACE" -type f \
+              -iname "*.zip" \
+              -not -path "*/.git/*" -print -quit)
+          fi
+
+          if [ -z "$ZIP" ]; then
+            echo "::error::ZIP bulunamadı."
             exit 1
           fi
 
+          echo "Seçilen ZIP: $ZIP"
+
           mkdir -p "$RUNNER_TEMP/source"
+          unzip -oq "$ZIP" -d "$RUNNER_TEMP/source"
 
-          unzip -oq "${ZIPS[0]}" -d "$RUNNER_TEMP/source"
+          echo "ZIP açıldı."
 
-          echo "ZIP içeriği:"
-          find "$RUNNER_TEMP/source" -maxdepth 4 -type f | head -100
-
-      - name: Android projesini ve keystore dosyasını bul
+      - name: Android projesini bul
         shell: bash
         run: |
           set -e
 
-          PROJECT_DIR=$(find "$RUNNER_TEMP/source" \
-            -type f -name settings.gradle.kts \
+          PROJECT_DIR=$(find "$RUNNER_TEMP/source" -type f \
+            -path "*/android-tv-project/settings.gradle.kts" \
             -print -quit | sed 's#/settings.gradle.kts$##')
 
           if [ -z "$PROJECT_DIR" ]; then
-            PROJECT_DIR=$(find "$RUNNER_TEMP/source" \
-              -type f -name settings.gradle \
-              -print -quit | sed 's#/settings.gradle$##')
+            PROJECT_DIR=$(find "$RUNNER_TEMP/source" -type f \
+              -name "settings.gradle.kts" \
+              -print -quit | sed 's#/settings.gradle.kts$##')
           fi
 
           if [ -z "$PROJECT_DIR" ]; then
-            echo "::error::Android proje klasörü bulunamadı."
-            exit 1
-          fi
-
-          KEYSTORE=$(find "$RUNNER_TEMP/source" -type f \
-            \( -iname "*.keystore" -o -iname "*.jks" \) \
-            -print -quit)
-
-          if [ -z "$KEYSTORE" ]; then
-            echo "::error::ZIP içinde keystore bulunamadı."
+            echo "::error::Android projesi bulunamadı."
             exit 1
           fi
 
           echo "ANDROID_PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+          echo "Proje bulundu: $PROJECT_DIR"
+
+      - name: Eski keystore dosyasını bul
+        shell: bash
+        run: |
+          set -e
+
+          KEYSTORE=$(find "$RUNNER_TEMP/source" -type f \
+            -name "mescid-release.keystore" \
+            -print -quit)
+
+          if [ -z "$KEYSTORE" ]; then
+            echo "::error::mescid-release.keystore ZIP içinde bulunamadı."
+            echo "ZIP içindeki dosyalar:"
+            find "$RUNNER_TEMP/source" -type f
+            exit 1
+          fi
+
           echo "ANDROID_KEYSTORE_FILE=$KEYSTORE" >> "$GITHUB_ENV"
 
-          echo "Proje: $PROJECT_DIR"
-          echo "Keystore bulundu."
+          echo "Eski keystore bulundu."
 
       - name: APK derle ve imzala
         shell: bash
@@ -103,17 +120,19 @@ jobs:
             exit 1
           fi
 
+          export ANDROID_KEYSTORE_FILE
+
           cd "$ANDROID_PROJECT_DIR"
 
           gradle --no-daemon assembleRelease \
             -PappVersionCode=${{ github.run_number }}
 
-      - name: APK bul ve doğrula
+      - name: APK dosyasını bul ve hazırla
         shell: bash
         run: |
           set -e
 
-          echo "APK dosyaları:"
+          echo "Oluşturulan APK dosyaları:"
           find "$ANDROID_PROJECT_DIR" -type f -name "*.apk" -print
 
           APK=$(find "$ANDROID_PROJECT_DIR/app/build/outputs/apk" \
@@ -123,7 +142,7 @@ jobs:
             -print -quit)
 
           if [ -z "$APK" ]; then
-            echo "::error::APK oluşturulamadı veya imzalanmadı."
+            echo "::error::İmzalı APK bulunamadı."
             exit 1
           fi
 
@@ -131,14 +150,17 @@ jobs:
             -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
 
           "$BUILD_TOOLS/apksigner" verify --verbose "$APK"
+
           "$BUILD_TOOLS/apksigner" verify --print-certs "$APK"
 
           mkdir -p "$GITHUB_WORKSPACE/output"
+
           cp "$APK" "$GITHUB_WORKSPACE/output/mescid-tv.apk"
 
+          echo "APK hazır:"
           ls -lh "$GITHUB_WORKSPACE/output/mescid-tv.apk"
 
-      - name: APK indir
+      - name: APK indirilebilir yap
         uses: actions/upload-artifact@v4
         with:
           name: WSB-Mescid-TV-APK
